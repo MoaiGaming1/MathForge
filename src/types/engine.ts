@@ -24,7 +24,7 @@ export type VisualizationResult = {
   kind: "graph2d" | "complexPlane" | "surface3d" | "implicit3d" | "vector3d" | "field3d" | "curve3d";
   approximate: true;
   warning: string;
-  series?: Array<{ kind: "function" | "implicit"; label: string; points?: Array<[number, number | null]>; x?: number[]; y?: number[]; values?: Array<Array<number | null>> }>;
+  series?: Array<{ kind: "function" | "discrete" | "implicit"; label: string; points?: Array<[number, number | null]>; x?: number[]; y?: number[]; values?: Array<Array<number | null>> }>;
   points?: Array<{ exact: string; real: number; imaginary: number; visible: boolean }>;
   x?: number[];
   y?: number[];

@@ -6,7 +6,7 @@ import { exportLatest } from "./notebook/exportFlow.js";
 import { MathExpression, MarkdownPreview } from "./notebook/RenderedContent";
 import { MathInput } from "./notebook/MathInput";
 import { SharedVisualizationDashboard, sharedPlotColor, VisualizationPanel } from "./notebook/VisualizationPanel";
-import { calculationKey, engineSource, notebookSuggestions, relevantNotebookContext, switchDisplayMode, updateDisplaySettings, visualizationForCell, visualizationSource } from "./notebook/displayModes.js";
+import { calculationKey, engineSource, isCurrentCalculation, notebookSuggestions, relevantNotebookContext, switchDisplayMode, updateDisplaySettings, visualizationForCell, visualizationSource } from "./notebook/displayModes.js";
 import { deleteCell as deleteCellOperation, duplicateCell as duplicateCellOperation, moveCell as moveCellOperation } from "./notebook/cellEditing.js";
 import { copyMathResult } from "./notebook/copyResult.js";
 import { DocumentHistory } from "./notebook/editorHistory.js";
@@ -301,7 +301,7 @@ export default function App() {
           const latestCell = current?.id === notebookId ? current.cells.find((item) => item.id === cell.id) : undefined;
           const latestIndex = current?.cells.findIndex((item) => item.id === cell.id) ?? -1;
           const latestContext = current?.id === notebookId && latestIndex >= 0 ? notebookContext(current.cells, latestIndex) : [];
-          if (!current || !latestCell || calculationKey(latestCell, latestContext) !== calcKey) return;
+          if (!current || !isCurrentCalculation(latestCell, latestContext, calcKey)) return;
           setCellErrors((errors) => { const next = { ...errors }; delete next[cell.id]; return next; });
           if (computed.kind === "result") {
             editDocument((document) => ({ ...document, cells: document.cells.map((item) => item.id === cell.id
@@ -314,7 +314,7 @@ export default function App() {
           const latestCell = current?.id === notebookId ? current.cells.find((item) => item.id === cell.id) : undefined;
           const latestIndex = current?.cells.findIndex((item) => item.id === cell.id) ?? -1;
           const latestContext = current?.id === notebookId && latestIndex >= 0 ? notebookContext(current.cells, latestIndex) : [];
-          if (!latestCell || calculationKey(latestCell, latestContext) !== calcKey) return;
+          if (!isCurrentCalculation(latestCell, latestContext, calcKey)) return;
           setCellErrors((errors) => ({ ...errors, [cell.id]: cause instanceof Error ? cause.message : "Calculation failed." }));
         }).finally(() => setCalculatingContent((current) => {
           if (current[cell.id] !== calcKey) return current;

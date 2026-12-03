@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 import sympy as sp
 
-from .expressions import ExpressionError, notebook_environment, parse_definition, parse_expression, top_level_equals
+from .expressions import ExpressionError, notebook_environment, parse_definition, parse_expression, summation_bound_depends_on, top_level_equals
 
 
 def visualize(operation: str, source: str, options: dict[str, Any] | None = None, context: list[str] | None = None) -> dict[str, Any]:
@@ -17,7 +17,7 @@ def visualize(operation: str, source: str, options: dict[str, Any] | None = None
     options = options if isinstance(options, dict) else {}
     variables, functions = notebook_environment(context)
     if operation == "visualize.graph2d":
-        return graph2d(source, options, variables, functions)
+        return graph2d(source, options, variables, functions, context)
     if operation == "visualize.complexPlane":
         return complex_plane(source, options, variables, functions)
     if operation == "visualize.graph3d":
@@ -104,7 +104,55 @@ def _rows(values: np.ndarray) -> list[list[float | None]]:
     return [[float(value) if np.isfinite(value) else None for value in row] for row in values]
 
 
-def graph2d(source: str, options: dict[str, Any], variables=None, functions=None) -> dict[str, Any]:
+def _discrete_points(expression: sp.Expr, symbol: sp.Symbol, x_range: tuple[float, float], samples: int,
+                     nonnegative_inputs: bool = True) -> list[list[float | None]]:
+    """Sample discrete inputs as exact integers, converting only visible y-values."""
+    first = math.ceil(x_range[0])
+    if nonnegative_inputs:
+        first = max(0, first)
+    last = math.floor(x_range[1])
+    if first > last:
+        return []
+    count = last - first + 1
+    step = max(1, math.ceil(count / samples))
+    inputs = list(range(first, last + 1, step))
+    if inputs[-1] != last:
+        inputs.append(last)
+    points: list[list[float | None]] = []
+    numeric_sampler = None
+    for value in inputs:
+        if (nonnegative_inputs or expression.has(sp.factorial)) and value > 170:
+            points.append([float(value), None])
+            continue
+        try:
+            if abs(value) > 10_000:
+                if expression.has(sp.Sum):
+                    y = None
+                else:
+                    numeric_sampler = numeric_sampler or _callable(expression, [symbol])
+                    sampled = _sample(numeric_sampler, float(value))
+                    scalar = _finite(sampled, ())
+                    y = float(scalar) if np.isfinite(scalar).item() else None
+            else:
+                exact = expression.subs(symbol, sp.Integer(value))
+                if exact.has(sp.Sum):
+                    exact = exact.doit()
+                if exact.is_real is not True or exact.is_finite is not True:
+                    y = None
+                else:
+                    # Convert only after exact substitution; large-range overflow is
+                    # sampled numerically to avoid constructing enormous integers.
+                    y = float(exact)
+                    if not math.isfinite(y):
+                        y = None
+        except Exception:
+            y = None
+        points.append([float(value), y])
+    return points
+
+
+def graph2d(source: str, options: dict[str, Any], variables=None, functions=None,
+            context: list[str] | None = None) -> dict[str, Any]:
     x_min, x_max = _range(options, "xRange", (-10, 10))
     y_min, y_max = _range(options, "yRange", (-10, 10))
     samples = options.get("samples", 401)
@@ -131,6 +179,12 @@ def graph2d(source: str, options: dict[str, Any], variables=None, functions=None
             # y was moved to the left by equation parsing; recover the function side.
         if left == "y" or (left is None and expression.free_symbols <= {sx}):
             _validate_symbols(expression, {"x"})
+            bounded_sum = sx in expression.free_symbols and summation_bound_depends_on(line, "x", context)
+            if expression.has(sp.factorial) or bounded_sum:
+                points = _discrete_points(expression, sx, (x_min, x_max), samples,
+                                          nonnegative_inputs=expression.has(sp.factorial) and not bounded_sum)
+                output.append({"kind": "discrete", "label": line, "points": points})
+                continue
             values = _finite(_sample(_callable(expression, [sx]), x), x.shape)
             values[(values < y_min) | (values > y_max)] = np.nan
             points = [[float(a), None if not np.isfinite(b) else float(b)] for a, b in zip(x, values)]

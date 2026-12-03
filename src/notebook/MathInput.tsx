@@ -4,6 +4,8 @@ import "mathlive/fonts.css";
 import type { MathfieldElement } from "mathlive";
 import { latexToExpression, sourceToMathLiveLatex } from "./mathNotation.js";
 import { isCompleteEngineSource } from "./displayModes.js";
+import { mismatchedFractionKey } from "./keyboardCompatibility.js";
+import { applyMathInputShortcut } from "./mathInputShortcuts.js";
 
 export function MathInput({ id, source, suggestions = [], onChange, onMove, onKeyDown, allowVisualizationSyntax = false }: {
   id: string;
@@ -36,9 +38,26 @@ export function MathInput({ id, source, suggestions = [], onChange, onMove, onKe
     mathfield.setAttribute("smart-superscript", "true");
     mathfield.setAttribute("math-virtual-keyboard-policy", "auto");
     mathfield.setAttribute("aria-label", "Mathematical expression");
+    host.current.replaceChildren(mathfield);
+    const onLayoutKeyDown = (event: KeyboardEvent) => {
+      const printable = mismatchedFractionKey(event, mathfield.keybindings);
+      if (printable === null) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      mathfield.insert(printable);
+    };
     const initialLatex = sourceToMathLiveLatex(sourceRef.current);
     mathfield.setValue(initialLatex, { silenceNotifications: true });
-    const onInput = () => {
+    let applyingShortcut = false;
+    let pendingShortcut: ReturnType<typeof applyMathInputShortcut> = null;
+    const onInput = (event: Event) => {
+      if (applyingShortcut || (event as InputEvent).isComposing) return;
+      applyingShortcut = true;
+      try {
+        pendingShortcut = applyMathInputShortcut(mathfield, pendingShortcut);
+      } finally {
+        applyingShortcut = false;
+      }
       const converted = latexToExpression(mathfield.value);
       const content = converted ?? mathfield.value;
       setInvalidDraft(converted === null && !visualizationSyntaxRef.current && !isCompleteEngineSource(mathfield.value));
@@ -58,12 +77,13 @@ export function MathInput({ id, source, suggestions = [], onChange, onMove, onKe
     mathfield.addEventListener("input", onInput);
     mathfield.addEventListener("move-out", onMoveOut);
     mathfield.addEventListener("keydown", onKey);
-    host.current.replaceChildren(mathfield);
+    mathfield.addEventListener("keydown", onLayoutKeyDown, { capture: true });
     field.current = mathfield;
     return () => {
       mathfield.removeEventListener("input", onInput);
       mathfield.removeEventListener("move-out", onMoveOut);
       mathfield.removeEventListener("keydown", onKey);
+      mathfield.removeEventListener("keydown", onLayoutKeyDown, { capture: true });
       field.current = null;
       mathfield.remove();
     };

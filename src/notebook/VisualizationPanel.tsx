@@ -222,7 +222,9 @@ function Graph2D({ plots, settings }: { plots: SharedVisualizationPlot[]; settin
       const color = plot.color ?? sharedPlotColor(plot.settings, plotIndex);
       return series.kind === "function"
         ? <path key={`${plot.id}-${seriesIndex}`} d={makePath(series.points ?? [], tx, ty)} fill="none" stroke={color} strokeWidth="2" />
-        : <g key={`${plot.id}-${seriesIndex}`}>{makeContours(series.x ?? [], series.y ?? [], series.values ?? []).map((line, n) => <line key={n} x1={tx(line[0][0])} y1={ty(line[0][1])} x2={tx(line[1][0])} y2={ty(line[1][1])} stroke={color} strokeWidth="1.7" />)}</g>;
+        : series.kind === "discrete"
+          ? <g key={`${plot.id}-${seriesIndex}`}>{(series.points ?? []).flatMap(([x, y], n) => y === null ? [] : [<circle key={n} cx={tx(x)} cy={ty(y)} r="3.2" fill={color} />])}</g>
+          : <g key={`${plot.id}-${seriesIndex}`}>{makeContours(series.x ?? [], series.y ?? [], series.values ?? []).map((line, n) => <line key={n} x1={tx(line[0][0])} y1={ty(line[0][1])} x2={tx(line[1][0])} y2={ty(line[1][1])} stroke={color} strokeWidth="1.7" />)}</g>;
     }))}</g>
   </svg>;
 }

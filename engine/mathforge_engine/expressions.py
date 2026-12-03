@@ -16,6 +16,8 @@ _FUNCTIONS = {
     "asin": (sp.asin, 1), "acos": (sp.acos, 1), "atan": (sp.atan, 1),
     "arcsin": (sp.asin, 1), "arccos": (sp.acos, 1), "arctan": (sp.atan, 1),
     "exp": (sp.exp, 1), "log": (sp.log, 1), "nthroot": (sp.root, 2), "piecewise": (None, None),
+    "sum": (None, 4), "product": (None, 4), "log10": (None, 1), "abs": (sp.Abs, 1),
+    "floor": (sp.floor, 1), "ceil": (sp.ceiling, 1), "factorial": (None, 1),
 }
 _CONSTANTS = {"pi": sp.pi, "E": sp.E, "i": sp.I, "I": sp.I, "infinity": sp.oo, "Infinity": sp.oo, "inf": sp.oo}
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
@@ -127,8 +129,61 @@ def _implicit_products(source: str, function_names: set[str]) -> str:
     return source
 
 
-def _normalize_source(source: str, function_names: set[str]) -> str:
+def _split_known_identifier_tokens(source: str, defined_symbols: set[str], exact_names: set[str]) -> str:
+    """Split an unresolved identifier only when known symbols fully explain it."""
+    if not defined_symbols:
+        return source
+    try:
+        tokens = [token for token in tokenize.generate_tokens(io.StringIO(source).readline)
+                  if token.type not in {tokenize.ENCODING, tokenize.ENDMARKER, tokenize.NEWLINE, tokenize.NL, tokenize.INDENT, tokenize.DEDENT}]
+    except (tokenize.TokenError, IndentationError):
+        return source
+    line_starts = [0]
+    for match in re.finditer("\n", source):
+        line_starts.append(match.end())
+    symbol_candidates = tuple(sorted(defined_symbols, key=lambda item: (-len(item), item)))
+    replacements: list[tuple[int, int, str]] = []
+
+    for index, token in enumerate(tokens):
+        if token.type != tokenize.NAME or token.string in exact_names:
+            continue
+        # Preserve unresolved function calls so they produce the usual undefined-function error.
+        if index + 1 < len(tokens) and tokens[index + 1].type == tokenize.OP and tokens[index + 1].string == "(":
+            continue
+        name = token.string
+        cache: dict[int, tuple[str, ...] | None] = {}
+
+        def segment(offset: int) -> tuple[str, ...] | None:
+            if offset == len(name):
+                return ()
+            if offset in cache:
+                return cache[offset]
+            for candidate in symbol_candidates:
+                if not name.startswith(candidate, offset):
+                    continue
+                remainder = segment(offset + len(candidate))
+                if remainder is not None:
+                    cache[offset] = (candidate, *remainder)
+                    return cache[offset]
+            cache[offset] = None
+            return None
+
+        pieces = segment(0)
+        if pieces and len(pieces) > 1:
+            start = line_starts[token.start[0] - 1] + token.start[1]
+            end = line_starts[token.end[0] - 1] + token.end[1]
+            replacements.append((start, end, "*".join(pieces)))
+
+    for start, end, replacement in reversed(replacements):
+        source = source[:start] + replacement + source[end:]
+    return source
+
+
+def _normalize_source(source: str, function_names: set[str], defined_symbols: set[str] | None = None) -> str:
     source = re.sub(r"(\[[^\[\]]+\]|\b[A-Za-z_]\w*\b|\([^()]+\))\s*\^\s*\(?T\)?(?![A-Za-z0-9_])", r"transpose(\1)", source)
+    defined_symbols = defined_symbols or set()
+    exact_names = defined_symbols | function_names | set(_CONSTANTS) | set(_FUNCTIONS) | set(_MATRIX_FUNCTIONS)
+    source = _split_known_identifier_tokens(source, defined_symbols, exact_names)
     source = _matrix_rows(source)
     source = _implicit_products(source, function_names | set(_FUNCTIONS) | set(_MATRIX_FUNCTIONS))
     source = re.sub(r"(?<![<>!=])=(?!=)", "==", source)
@@ -182,7 +237,7 @@ def _matrix_operation(name: str, args: list):
         _arity(name, args, 1)
         vector = _as_matrix(args[0], name)
         values = _vector_values(vector, name)
-        length = sp.sqrt(sp.Add(*(sp.conjugate(item) * item for item in values)))
+        length = sp.sqrt(sp.Add(*(sp.conjugate(item) * item if item.is_real is False else item ** 2 for item in values)))
         if name == "norm":
             return sp.simplify(length)
         if length == 0:
@@ -217,7 +272,8 @@ def parse_expression(source: str, variables: dict[str, object] | None = None,
     functions = functions or {}
     function_names = set(functions)
     try:
-        tree = ast.parse(_normalize_source(source, function_names), mode="eval")
+        defined_symbols = set(variables) | set(local_symbols or ()) | set(_CONSTANTS)
+        tree = ast.parse(_normalize_source(source, function_names, defined_symbols), mode="eval")
         return _convert(tree.body, variables, functions, local_symbols or set())
     except (SyntaxError, RecursionError) as error:
         raise ExpressionError("Expression syntax is not valid.") from error
@@ -225,6 +281,61 @@ def parse_expression(source: str, variables: dict[str, object] | None = None,
         if isinstance(error, ExpressionError):
             raise
         raise ExpressionError(str(error)) from error
+
+
+def summation_bound_depends_on(source: str, variable: str, context: list[str] | None = None) -> bool:
+    """Check restricted sum syntax before SymPy closes symbolic sums into formulas."""
+    function_sources: dict[str, tuple[tuple[str, ...], str]] = {}
+    for definition in context or []:
+        match = _FUNCTION_DEFINITION.fullmatch(definition)
+        if match:
+            name, parameter_text, body = match.groups()
+            function_sources[name] = (tuple(item.strip() for item in parameter_text.split(",")), body)
+
+    direct = _FUNCTION_DEFINITION.fullmatch(source)
+    if direct:
+        _, parameter_text, expression_source = direct.groups()
+        parameters = tuple(item.strip() for item in parameter_text.split(","))
+        variable = parameters[0] if len(parameters) == 1 else ""
+        aliases = {}
+    else:
+        equals = top_level_equals(source)
+        expression_source = source[equals + 1:].strip() if equals >= 0 else source
+        aliases = {}
+
+    function_names = set(function_sources) | set(_FUNCTIONS)
+
+    def parse(source_text: str):
+        try:
+            normalized = _normalize_source(source_text, function_names)
+            return ast.parse(normalized, mode="eval").body
+        except (SyntaxError, RecursionError, tokenize.TokenError, IndentationError):
+            return None
+
+    def depends(node: ast.AST, known: dict[str, bool]) -> bool:
+        return any(known.get(item.id, item.id == variable) for item in ast.walk(node) if isinstance(item, ast.Name))
+
+    seen: set[str] = set()
+
+    def visit(node: ast.AST, known: dict[str, bool]) -> bool:
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            name = node.func.id
+            if name == "sum" and len(node.args) == 4 and any(depends(bound, known) for bound in node.args[2:4]):
+                return True
+            definition = function_sources.get(name)
+            if definition and name not in seen:
+                parameters, body_source = definition
+                body = parse(body_source)
+                if body is not None and len(parameters) == len(node.args):
+                    seen.add(name)
+                    body_aliases = {parameter: depends(argument, known) for parameter, argument in zip(parameters, node.args)}
+                    if visit(body, body_aliases):
+                        return True
+                    seen.remove(name)
+        return any(visit(child, known) for child in ast.iter_child_nodes(node))
+
+    tree = parse(expression_source)
+    return tree is not None and visit(tree, aliases)
 
 
 def _convert(node: ast.AST, variables: dict[str, object],
@@ -294,7 +405,72 @@ def _convert(node: ast.AST, variables: dict[str, object],
                          _convert(node.comparators[0], variables, functions, local_symbols))
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
         name = node.func.id
-        args = [_convert(argument, variables, functions, local_symbols) for argument in node.args]
+        if name == "sum":
+            _arity(name, node.args, 4)
+            body_node, variable_node, lower_node, upper_node = node.args
+            if not isinstance(variable_node, ast.Name) or variable_node.id.startswith("__"):
+                raise ExpressionError("sum expects a variable name as its second argument.")
+            index = sp.Symbol(variable_node.id)
+            body = _convert(body_node, variables, functions, local_symbols | {variable_node.id})
+            lower = _convert(lower_node, variables, functions, local_symbols)
+            upper = _convert(upper_node, variables, functions, local_symbols)
+            if isinstance(body, sp.MatrixBase) or isinstance(lower, sp.MatrixBase) or isinstance(upper, sp.MatrixBase):
+                raise ExpressionError("sum requires a scalar expression and scalar bounds.")
+            if getattr(lower, "is_integer", None) is False or getattr(upper, "is_integer", None) is False:
+                raise ExpressionError("sum bounds must be integers.")
+            try:
+                forward = sp.summation(body, (index, lower, upper))
+                if lower.is_number and upper.is_number:
+                    if bool(upper >= lower):
+                        return forward
+                    step = sp.Dummy("sum_step", integer=True, nonnegative=True)
+                    reverse_body = body.subs(index, lower - step, simultaneous=True)
+                    return sp.summation(reverse_body, (step, 0, lower - upper))
+                step = sp.Dummy("sum_step", integer=True, nonnegative=True)
+                reverse_body = body.subs(index, lower - step, simultaneous=True)
+                reverse = sp.summation(reverse_body, (step, 0, lower - upper))
+                return sp.Piecewise((forward, sp.Ge(upper, lower)), (reverse, True))
+            except (TypeError, ValueError, NotImplementedError) as error:
+                raise ExpressionError("The summation could not be evaluated for these bounds.") from error
+        if name == "product":
+            _arity(name, node.args, 4)
+            body_node, variable_node, lower_node, upper_node = node.args
+            if not isinstance(variable_node, ast.Name) or variable_node.id.startswith("__"):
+                raise ExpressionError("product expects a variable name as its second argument.")
+            index = sp.Symbol(variable_node.id)
+            body = _convert(body_node, variables, functions, local_symbols | {variable_node.id})
+            lower = _convert(lower_node, variables, functions, local_symbols)
+            upper = _convert(upper_node, variables, functions, local_symbols)
+            if isinstance(body, sp.MatrixBase) or isinstance(lower, sp.MatrixBase) or isinstance(upper, sp.MatrixBase):
+                raise ExpressionError("product requires a scalar expression and scalar bounds.")
+            if getattr(lower, "is_integer", None) is False or getattr(upper, "is_integer", None) is False:
+                raise ExpressionError("product bounds must be integers.")
+            try:
+                return sp.product(body, (index, lower, upper))
+            except (TypeError, ValueError, NotImplementedError) as error:
+                raise ExpressionError("The product could not be evaluated for these bounds.") from error
+        if name == "log10":
+            _arity(name, node.args, 1)
+            return sp.log(_convert(node.args[0], variables, functions, local_symbols), 10)
+        if name == "factorial":
+            _arity(name, node.args, 1)
+            value = _convert(node.args[0], variables, functions, local_symbols)
+            if isinstance(value, sp.MatrixBase):
+                raise ExpressionError("Factorial requires a scalar nonnegative integer argument.")
+            if getattr(value, "is_integer", None) is False or getattr(value, "is_nonnegative", None) is False:
+                raise ExpressionError("Factorial requires a nonnegative integer argument.")
+            try:
+                return sp.factorial(value)
+            except (TypeError, ValueError) as error:
+                raise ExpressionError("Factorial requires a scalar nonnegative integer argument.") from error
+        try:
+            args = [_convert(argument, variables, functions, local_symbols) for argument in node.args]
+        except ExpressionError as error:
+            if name == "dot":
+                raise ExpressionError(f"dot operands must be nonempty vectors: {error}") from error
+            if name == "norm":
+                raise ExpressionError(f"norm requires a nonempty row or column vector: {error}") from error
+            raise
         if name == "piecewise":
             if len(args) < 3 or len(args) % 2 == 0:
                 raise ExpressionError("piecewise expects alternating value/condition pairs and a final default value.")

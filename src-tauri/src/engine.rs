@@ -147,3 +147,27 @@ impl Drop for Engine {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rust_json_lines_bridge_preserves_norms_and_negative_bound_sums() {
+        let mut engine = Engine::new();
+        let norm = engine
+            .request(EngineRequest::simplify("norm([3;4])".into(), vec![]))
+            .unwrap();
+        assert!(norm.ok, "{norm:?}");
+        assert_eq!(norm.result.unwrap()["exact"], "5");
+
+        let sum = engine
+            .request(EngineRequest::simplify(
+                "sum(n,n,0,x)".into(),
+                vec!["x=-3".into()],
+            ))
+            .unwrap();
+        assert!(sum.ok, "{sum:?}");
+        assert_eq!(sum.result.unwrap()["exact"], "-6");
+    }
+}

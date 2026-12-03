@@ -8,3 +8,4 @@ export function isCompleteEngineSource(source: string): boolean;
 export function notebookSuggestions(context: string[]): string[];
 export function relevantNotebookContext(expression: string, context: string[]): string[];
 export function calculationKey(cell: NotebookCell, context?: string[]): string;
+export function isCurrentCalculation(cell: NotebookCell | undefined, context: string[], expectedKey: string): boolean;

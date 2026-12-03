@@ -1,8 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { calculationKey, engineSource, isCompleteEngineSource, notebookSuggestions, relevantNotebookContext, switchDisplayMode, updateDisplaySettings, visualizationSource } from "../src/notebook/displayModes.js";
+import { calculationKey, engineSource, isCompleteEngineSource, isCurrentCalculation, notebookSuggestions, relevantNotebookContext, switchDisplayMode, updateDisplaySettings, visualizationSource } from "../src/notebook/displayModes.js";
 import { defaultVisualizationSettings } from "../src/notebook/visualizationDefaults.js";
 import { equalUnitRanges, panRanges, zoomRangesAt } from "../src/notebook/visualizationInteractions.js";
+import { latexToExpression } from "../src/notebook/mathNotation.js";
+
+test("MathLive double-bar keyboard serialization stays valid through engine source conversion", () => {
+  const captured = String.raw`\Vert\left\lbrack3;4\right\rbrack\Vert`;
+  const normalized = latexToExpression(captured);
+  assert.equal(normalized, "norm([3;4])");
+  assert.equal(engineSource(normalized), "norm([3;4])");
+  assert.equal(engineSource(captured), "norm([3;4])");
+});
 
 test("each expression keeps separate settings as its display mode changes", () => {
   const original = structuredClone(defaultVisualizationSettings);
@@ -30,9 +39,9 @@ test("visualization conversion handles MathLive equations without changing sourc
 test("MathLive assignment and function definitions are normalized for the engine", () => {
   assert.equal(engineSource("x = 5"), "x=5");
   assert.equal(engineSource("f\\left(x\\right)=\\sin\\left(x\\right)"), "f(x)=sin(x)");
-  assert.equal(engineSource("g\\left(x,y\\right)=x^2+3y"), "g(x,y)=x^2+3y");
+  assert.equal(engineSource("g\\left(x,y\\right)=x^2+3y"), "g(x,y)=x^2+3*y");
   assert.equal(engineSource("A=\\begin{bmatrix}1 & 2 \\\\ 3 & 4\\end{bmatrix}"), "A=[1,2;3,4]");
-  assert.equal(engineSource("5\\cdot \\cos\\left(x\\cdot \\frac{\\pi}{180}\\right)+i\\cdot 5\\cdot \\sin\\left(x\\cdot \\frac{\\pi}{180}\\right)", "complexPlane"), "5* cos(x* ((pi)/(180)))+i* 5* sin(x* ((pi)/(180)))");
+  assert.equal(engineSource("5\\cdot \\cos\\left(x\\cdot \\frac{\\pi}{180}\\right)+i\\cdot 5\\cdot \\sin\\left(x\\cdot \\frac{\\pi}{180}\\right)", "complexPlane"), "5*cos(x*((pi)/(180)))+i*5*sin(x*((pi)/(180)))");
   assert.equal(engineSource("\\det\\left(\\left\\lbrack5,5;5,5\\right\\rbrack\\right)"), "det([5,5;5,5])");
   assert.equal(engineSource("\\arcsin\\left(1\\right)"), "asin(1)");
   assert.equal(isCompleteEngineSource("x=5"), true);
@@ -46,14 +55,29 @@ test("calculation cache keys change when notebook definitions change or disappea
   assert.equal(calculationKey(cell, ["a=5", "b=3", "unused=9"]), calculationKey(cell, ["a=5", "b=3"]));
 });
 
+test("repeated calculations stay current while older results are rejected after edits", () => {
+  const cell = { id: "b", order: 1, cellType: "mathematics", content: "a+1", result: null, visualization: structuredClone(defaultVisualizationSettings) };
+  const initialContext = ["a=5"];
+  const pendingKey = calculationKey(cell, initialContext);
+  assert.equal(isCurrentCalculation(cell, initialContext, pendingKey), true);
+  assert.equal(calculationKey(cell, initialContext), pendingKey);
+
+  const edited = { ...cell, content: "a+2" };
+  assert.equal(isCurrentCalculation(edited, initialContext, pendingKey), false);
+  assert.equal(isCurrentCalculation(cell, ["a=7"], pendingKey), false);
+  assert.equal(isCurrentCalculation(cell, [], pendingKey), false);
+});
+
 test("calculation context follows transitive dependencies and excludes unrelated definitions", () => {
   assert.deepEqual(relevantNotebookContext("g(3)", ["a=2", "f(x)=a*x", "unused=9", "g(x)=f(x)+1"]), ["a=2", "f(x)=a*x", "g(x)=f(x)+1"]);
+  assert.deepEqual(relevantNotebookContext("f(2)", ["a=5", "b=10", "f(x)=abx"]), ["a=5", "b=10", "f(x)=abx"]);
+  assert.deepEqual(relevantNotebookContext("ab", ["a=5", "b=10", "ab=7"]), ["ab=7"]);
   assert.deepEqual(relevantNotebookContext("x+1", ["unused=9", "x=4", "other=8"]), ["x=4"]);
 });
 
 test("autocomplete suggestions include the current notebook environment and math operations", () => {
   const suggestions = notebookSuggestions(["a=3", "f(x,y)=x+y", "A=[1,2;3,4]"]);
-  for (const value of ["a", "f", "A", "sin", "det", "cross", "normalize"]) assert.ok(suggestions.includes(value));
+  for (const value of ["a", "f", "A", "sin", "sum", "det", "cross", "normalize"]) assert.ok(suggestions.includes(value));
 });
 
 test("camera and color changes reuse samples while range changes resample", () => {

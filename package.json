@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "test:all": "node scripts/test-all.mjs",
     "preview": "vite preview",
     "tauri": "tauri"
   },

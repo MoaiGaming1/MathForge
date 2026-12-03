@@ -22,15 +22,19 @@ def simplify(expression: str, context: list[str] | None = None) -> dict[str, str
         if isinstance(value, tuple):
             parameters, body = value
             args = ", ".join(sp.sstr(parameter) for parameter in parameters)
-            exact = f"{name}({args}) = {_exact(body)}"
-            latex = f"{name}({args}) = {sp.latex(body)}"
+            signature = name if "(" in name else f"{name}({args})"
+            exact = f"{signature} = {_exact(body)}"
+            latex = f"{signature} = {sp.latex(body)}"
             result = body
         else:
             exact = f"{name} = {_exact(value)}"
             latex = f"{name} = {sp.latex(value)}"
             result = value
     else:
-        result = sp.simplify(parse_expression(expression, variables, functions))
+        parsed = parse_expression(expression, variables, functions)
+        # SymPy rewrites symbolic factorials as gamma functions during simplify.
+        # Keep the user's exact factorial notation when it remains symbolic.
+        result = parsed if getattr(parsed, "has", lambda _: False)(sp.factorial) else sp.simplify(parsed)
         exact, latex = _exact(result), sp.latex(result)
     approximate = bool(result.has(sp.Float))
     return {

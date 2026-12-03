@@ -18,10 +18,24 @@ function splitNotebookSource(source) {
   let line = "";
   let squareDepth = 0;
   let parenDepth = 0;
-  for (const char of source) {
+  for (let index = 0; index < source.length;) {
+    if (source.startsWith("\\lbrack", index)) {
+      squareDepth += 1;
+      line += "\\lbrack";
+      index += "\\lbrack".length;
+      continue;
+    }
+    if (source.startsWith("\\rbrack", index)) {
+      squareDepth = Math.max(0, squareDepth - 1);
+      line += "\\rbrack";
+      index += "\\rbrack".length;
+      continue;
+    }
+    const char = source[index];
     if ((char === "\n" || char === ";") && squareDepth === 0 && parenDepth === 0) {
       if (line.trim()) lines.push(line.trim());
       line = "";
+      index += 1;
       continue;
     }
     if (char === "[") squareDepth += 1;
@@ -29,6 +43,7 @@ function splitNotebookSource(source) {
     else if (char === "(") parenDepth += 1;
     else if (char === ")") parenDepth = Math.max(0, parenDepth - 1);
     line += char;
+    index += 1;
   }
   if (line.trim()) lines.push(line.trim());
   return lines;
@@ -51,7 +66,7 @@ function topLevelEquals(source) {
 }
 
 export function notebookSuggestions(context) {
-  const values = new Set(["pi", "E", "i", "infinity", "sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "arcsin", "arccos", "arctan", "exp", "log", "nthroot", "det", "transpose", "inverse", "trace", "dot", "cross", "norm", "normalize", "entry"]);
+  const values = new Set(["pi", "E", "i", "infinity", "sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "arcsin", "arccos", "arctan", "exp", "log", "nthroot", "sum", "det", "transpose", "inverse", "trace", "dot", "cross", "norm", "normalize", "entry"]);
   for (const source of context) {
     for (const match of source.matchAll(/^\s*([A-Za-z_]\w*)\s*(?:\(\s*[^)]*\s*\))?\s*=/gm)) values.add(match[1]);
   }
@@ -89,24 +104,55 @@ function statements(context) {
   return result;
 }
 
-function referencedNames(source) {
-  return new Set(source.match(/[A-Za-z_]\w*/g) ?? []);
+const BUILTIN_NAMES = new Set(["pi", "E", "i", "I", "infinity", "Infinity", "inf", "sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "arcsin", "arccos", "arctan", "exp", "log", "log10", "nthroot", "sum", "abs", "floor", "ceil", "factorial", "piecewise", "transpose", "det", "inverse", "trace", "dot", "cross", "norm", "normalize", "entry"]);
+
+function referencedNames(source, knownNames = new Set(), localNames = []) {
+  const available = new Set([...knownNames, ...localNames]);
+  const result = new Set();
+  for (const name of source.match(/[A-Za-z_]\w*/g) ?? []) {
+    if (available.has(name) || BUILTIN_NAMES.has(name)) {
+      result.add(name);
+      continue;
+    }
+    const candidates = [...available].filter((candidate) => name.includes(candidate)).sort((a, b) => b.length - a.length || a.localeCompare(b));
+    const memo = new Map();
+    const split = (offset) => {
+      if (offset === name.length) return [];
+      if (memo.has(offset)) return memo.get(offset);
+      for (const candidate of candidates) {
+        if (!name.startsWith(candidate, offset)) continue;
+        const tail = split(offset + candidate.length);
+        if (tail) {
+          const pieces = [candidate, ...tail];
+          memo.set(offset, pieces);
+          return pieces;
+        }
+      }
+      memo.set(offset, null);
+      return null;
+    };
+    const pieces = split(0);
+    for (const piece of pieces?.length > 1 ? pieces : [name]) result.add(piece);
+  }
+  return result;
 }
 
 export function relevantNotebookContext(expression, context) {
   const target = definitionParts(engineSource(expression));
   const roots = target ? target.body : engineSource(expression);
-  const needed = referencedNames(roots);
-  if (target) for (const parameter of target.parameters) needed.delete(parameter);
   const sources = statements(context);
+  const definitions = sources.map(definitionParts);
+  const knownNames = new Set([...BUILTIN_NAMES, ...definitions.filter(Boolean).map((definition) => definition.name)]);
+  const needed = referencedNames(roots, knownNames, target?.parameters);
+  if (target) for (const parameter of target.parameters) needed.delete(parameter);
   const included = new Set();
   for (let index = sources.length - 1; index >= 0; index -= 1) {
     const source = sources[index];
-    const definition = definitionParts(source);
+    const definition = definitions[index];
     if (!definition || !needed.has(definition.name)) continue;
     included.add(index);
     needed.delete(definition.name);
-    for (const name of referencedNames(definition.body)) {
+    for (const name of referencedNames(definition.body, knownNames, definition.parameters)) {
       if (!definition.parameters.includes(name)) needed.add(name);
     }
   }
@@ -180,4 +226,8 @@ export function calculationKey(cell, context = []) {
       : visualization.mode === "graph3d" ? (({ xRange, yRange, zRange, resolution, parameterRange }) => ({ xRange, yRange, zRange, resolution, parameterRange }))(visualization.graph3d)
         : visualization.result;
   return JSON.stringify([visualization.mode, cell.content, relevantNotebookContext(cell.content, context), settings]);
+}
+
+export function isCurrentCalculation(cell, context, expectedKey) {
+  return Boolean(cell) && calculationKey(cell, context) === expectedKey;
 }

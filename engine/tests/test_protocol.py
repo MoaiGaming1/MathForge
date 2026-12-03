@@ -34,6 +34,243 @@ def test_json_lines_round_trip():
     assert json.loads(destination.getvalue())["id"] == "a"
 
 
+def test_json_lines_protocol_stays_clean_for_repeated_success_and_error_requests():
+    source = StringIO(
+        '{"id":"one","operation":"symbolic.simplify","expression":"sum(k^2,k,1,5)"}\n'
+        '{"id":"bad","operation":"symbolic.simplify","expression":"sum(k,k,1.5,5)"}\n'
+        '{"id":"two","operation":"symbolic.simplify","expression":"sum(k^2,k,1,5)"}\n'
+    )
+    destination = StringIO()
+    serve(source, destination)
+    lines = destination.getvalue().splitlines()
+    assert len(lines) == 3
+    responses = [json.loads(line) for line in lines]
+    assert [response["id"] for response in responses] == ["one", "bad", "two"]
+    assert responses[0]["result"]["exact"] == responses[2]["result"]["exact"] == "55"
+    assert responses[1]["ok"] is False
+
+
+@pytest.mark.parametrize(("expression", "expected"), [
+    ("sum(k^2,k,1,5)", "55"),
+    ("sum(n,n,1,10)", "55"),
+    ("sum(i^3,i,1,4)", "100"),
+    ("sum(2k,k,1,3)", "12"),
+    ("sum((k+1)^2,k,1,5)", "90"),
+    ("sum(sqrt(k^2),k,1,3)", "6"),
+    ("sum(1/k,k,1,3)", "11/6"),
+    ("sum(sum(i,i,1,k),k,1,3)", "10"),
+    ("sum(k,k,1,3)+sum(k,k,1,2)", "9"),
+])
+def test_restricted_summation_evaluates_exactly(expression, expected):
+    result = dispatch({"id": "sum", "operation": "symbolic.simplify", "expression": expression})
+    assert result["ok"] is True
+    assert result["result"]["exact"] == expected
+    assert result["result"]["approximate"] is False
+
+
+@pytest.mark.parametrize(("x", "expected"), [(-3, "-6"), (-2, "-3"), (-1, "-1"), (0, "0"), (1, "1"), (2, "3"), (3, "6")])
+def test_oriented_negative_upper_bound_sum_matches_notebook_evaluation(x, expected):
+    result = dispatch({"id": f"oriented-sum-{x}", "operation": "symbolic.simplify",
+                       "expression": "sum(n,n,0,x)", "context": [f"x={x}"]})
+    assert result["ok"] is True, result
+    assert result["result"]["exact"] == expected
+
+
+def test_oriented_sum_definition_recalculates_at_both_sides_of_zero():
+    definition = "f(x)=sum(n,n,0,x)"
+    definition_result = dispatch({"id": "oriented-sum-definition", "operation": "symbolic.simplify", "expression": definition})
+    assert definition_result["ok"] is True, definition_result
+    for x, expected in [(-3, "-6"), (-1, "-1"), (0, "0"), (3, "6")]:
+        result = dispatch({"id": f"oriented-sum-call-{x}", "operation": "symbolic.simplify",
+                           "expression": f"f({x})", "context": [definition]})
+        assert result["ok"] is True, result
+        assert result["result"]["exact"] == expected
+
+
+def test_summation_works_in_definitions_and_checks_its_index_and_bounds():
+    definition = dispatch({"id": "function-sum", "operation": "symbolic.simplify", "expression": "f(n)=sum(k^2,k,1,n)"})
+    assert definition["ok"] is True
+    call = dispatch({"id": "function-sum-call", "operation": "symbolic.simplify", "expression": "f(5)", "context": ["f(n)=sum(k^2,k,1,n)"]})
+    assert call["ok"] is True and call["result"]["exact"] == "55"
+    fractional_bound = dispatch({"id": "fractional-bound", "operation": "symbolic.simplify", "expression": "sum(k,k,1.5,5)"})
+    assert fractional_bound["ok"] is False
+    assert "bounds must be integers" in fractional_bound["error"]["message"]
+    invalid_index = dispatch({"id": "invalid-index", "operation": "symbolic.simplify", "expression": "sum(k,1,1,5)"})
+    assert invalid_index["ok"] is False
+    assert "variable name" in invalid_index["error"]["message"]
+
+
+def test_function_definition_with_symbolic_sum_reproduces_reported_failure():
+    # Exact restricted syntax emitted by the frontend normalization regression.
+    expression = "f(x)=x*(sum(10^((abs(log10(x))*n+1)),n,0,c-1))"
+    response = dispatch({"id": "reported-function-sum", "operation": "symbolic.simplify",
+                         "expression": expression, "context": ["c=3"]})
+    assert response["ok"] is True, response
+    value = dispatch({"id": "reported-function-call", "operation": "symbolic.simplify",
+                      "expression": "f(2)", "context": ["c=3", expression]})
+    assert value["ok"] is True, value
+    assert value["result"]["exact"] == "140"
+
+
+@pytest.mark.parametrize(("expression", "expected"), [
+    ("floor(3/2)", "1"), ("floor(-3/2)", "-2"), ("floor(2)", "2"),
+    ("ceil(3/2)", "2"), ("ceil(-3/2)", "-1"), ("ceil(2)", "2"),
+    ("floor(x)", "floor(x)"), ("ceil(x+1/2)", "ceiling(x + 1/2)"),
+    ("sum(floor(n/2),n,1,4)", "4"),
+])
+def test_restricted_floor_ceiling_evaluation(expression, expected):
+    response = dispatch({"id": "rounding", "operation": "symbolic.simplify", "expression": expression})
+    assert response["ok"] is True, response
+    assert response["result"]["exact"] == expected
+
+
+@pytest.mark.parametrize(("expression", "expected"), [
+    ("product(k,k,1,5)", "120"),
+    ("product(2k,k,1,3)", "48"),
+    ("product(k^2,k,1,3)", "36"),
+    ("product(product(i+j,j,1,4),i,1,3)", "36288000"),
+    ("sum(product(j,j,1,k),k,1,3)", "9"),
+    ("2*product(k,k,1,4)", "48"),
+])
+def test_restricted_products_evaluate_exactly(expression, expected):
+    response = dispatch({"id": "product", "operation": "symbolic.simplify", "expression": expression})
+    assert response["ok"] is True, response
+    assert response["result"]["exact"] == expected
+
+
+def test_symbolic_products_and_function_definitions_keep_index_scope():
+    symbolic = dispatch({"id": "symbolic-product", "operation": "symbolic.simplify",
+                         "expression": "product(k+1,k,1,n)"})
+    assert symbolic["ok"] is True
+    assert "RisingFactorial" in symbolic["result"]["exact"]
+    definition = dispatch({"id": "product-function", "operation": "symbolic.simplify",
+                            "expression": "f(n)=product(k,k,1,n)"})
+    assert definition["ok"] is True
+    called = dispatch({"id": "product-function-call", "operation": "symbolic.simplify",
+                       "expression": "f(5)", "context": ["f(n)=product(k,k,1,n)"]})
+    assert called["ok"] is True
+    assert called["result"]["exact"] == "120"
+    scoped = dispatch({"id": "product-scope", "operation": "symbolic.simplify",
+                       "expression": "product(k,k,1,3)+k"})
+    assert scoped["ok"] is True
+    assert scoped["result"]["exact"] == "k + 6"
+
+
+@pytest.mark.parametrize("expression", [
+    "product(k,k,1.5,5)", "product(k,k,1,5.5)", "product(k,1,1,5)",
+    "product(k,k,1)", "product([k],k,1,5)",
+])
+def test_products_reject_invalid_bounds_indices_and_bodies(expression):
+    response = dispatch({"id": "bad-product", "operation": "symbolic.simplify", "expression": expression})
+    assert response["ok"] is False
+
+
+def test_vector_dot_operator_uses_existing_restricted_dot_implementation():
+    for expression, expected in [
+        ("dot([1;2;3],[4;5;6])", "32"),
+        ("dot([1/2;2/3],[2;3])", "3"),
+        ("2*dot([a;b],[c;d])", "2*a*c + 2*b*d"),
+        ("dot([1;2]+[3;4],[5;6])", "56"),
+        ("dot([1;2],[3;4])+1", "12"),
+    ]:
+        response = dispatch({"id": "dot", "operation": "symbolic.simplify", "expression": expression})
+        assert response["ok"] is True, response
+        assert response["result"]["exact"] == expected
+    compatibility = dispatch({"id": "dot-function", "operation": "symbolic.simplify",
+                               "expression": "dot([1;2],[3;4])"})
+    assert compatibility["result"]["exact"] == "11"
+
+
+@pytest.mark.parametrize("expression", [
+    "dot(2,3)", "dot([1,2;3,4],[1,2;3,4])", "dot([1;2],[3;4;5])", "dot([],[1])",
+])
+def test_vector_dot_rejects_scalars_matrices_and_incompatible_vectors(expression):
+    response = dispatch({"id": "invalid-dot", "operation": "symbolic.simplify", "expression": expression})
+    assert response["ok"] is False
+    assert "dot" in response["error"]["message"].lower()
+
+
+def test_matrix_multiplication_remains_separate_from_vector_dot():
+    product = dispatch({"id": "matrix-product", "operation": "symbolic.simplify",
+                        "expression": "[1,2;3,4]*[5,6;7,8]"})
+    assert product["ok"] is True
+    assert product["result"]["exact"] == "[19, 22; 43, 50]"
+
+
+@pytest.mark.parametrize(("expression", "expected"), [
+    ("factorial(0)", "1"), ("factorial(1)", "1"), ("factorial(5)", "120"),
+    ("factorial(3)+factorial(4)", "30"), ("factorial(n+1)", "factorial(n + 1)"),
+    ("2factorial(n)", "2*factorial(n)"),
+    ("sum(factorial(n),n,1,5)", "153"),
+])
+def test_restricted_factorial(expression, expected):
+    result = dispatch({"id": "factorial", "operation": "symbolic.simplify", "expression": expression})
+    assert result["ok"] is True, result
+    assert result["result"]["exact"].replace(" ", "") == expected.replace(" ", "")
+
+
+@pytest.mark.parametrize("expression", ["factorial(-1)", "factorial(1.5)", "factorial(1/2)", "factorial([1,2])"])
+def test_factorial_rejects_invalid_arguments(expression):
+    response = dispatch({"id": "bad-factorial", "operation": "symbolic.simplify", "expression": expression})
+    assert response["ok"] is False
+    assert "nonnegative integer" in response["error"]["message"]
+
+
+def test_factorials_work_in_user_defined_function_bodies_and_calls():
+    definition = "f(n)=2*factorial(n)"
+    saved = dispatch({"id": "factorial-function", "operation": "symbolic.simplify", "expression": definition})
+    assert saved["ok"] is True, saved
+    assert saved["result"]["exact"] == "f(n) = 2*factorial(n)"
+    called = dispatch({"id": "factorial-function-call", "operation": "symbolic.simplify",
+                       "expression": "f(5)", "context": [definition]})
+    assert called["ok"] is True, called
+    assert called["result"]["exact"] == "240"
+    symbolic = dispatch({"id": "symbolic-factorial-function", "operation": "symbolic.simplify",
+                         "expression": "f(n)", "context": [definition]})
+    assert symbolic["ok"] is True, symbolic
+    assert symbolic["result"]["exact"] == "2*factorial(n)"
+
+
+def test_factorial_mathlive_function_definition_then_invocation():
+    # MathLive serialization normalizes f(x)=x! to the restricted call below.
+    definition = "f(x)=factorial(x)"
+    saved = dispatch({"id": "factorial-definition", "operation": "symbolic.simplify", "expression": definition})
+    assert saved["ok"] is True, saved
+    assert saved["result"]["exact"] == "f(x) = factorial(x)"
+    result = dispatch({"id": "factorial-definition-call", "operation": "symbolic.simplify",
+                       "expression": "f(5)", "context": [definition]})
+    assert result["ok"] is True, result
+    assert result["result"]["exact"] == "120"
+
+
+def test_adjacent_defined_variables_split_only_when_the_whole_name_is_unknown():
+    definitions = ["a=5", "b=10"]
+    function = "f(x)=abx"
+    saved = dispatch({"id": "adjacent-variable-function", "operation": "symbolic.simplify",
+                      "expression": function, "context": definitions})
+    assert saved["ok"] is True, saved
+    result = dispatch({"id": "adjacent-variable-function-call", "operation": "symbolic.simplify",
+                       "expression": "f(2)", "context": [*definitions, function]})
+    assert result["ok"] is True, result
+    assert result["result"]["exact"] == "100"
+
+    exact_multi = dispatch({"id": "exact-multiname", "operation": "symbolic.simplify",
+                            "expression": "ab", "context": ["a=5", "b=10", "ab=7"]})
+    assert exact_multi["ok"] is True, exact_multi
+    assert exact_multi["result"]["exact"] == "7"
+    speed = dispatch({"id": "speed-name", "operation": "symbolic.simplify",
+                      "expression": "speed", "context": ["speed=11"]})
+    assert speed["ok"] is True and speed["result"]["exact"] == "11"
+
+
+def test_factorial_in_variable_bound_sum_uses_notebook_value():
+    normalized_sum = "sum(factorial(n),n,0,x)"
+    response = dispatch({"id": "variable-bound-factorial-sum", "operation": "symbolic.simplify",
+                         "expression": normalized_sum, "context": ["x=5"]})
+    assert response["ok"] is True, response
+    assert response["result"]["exact"] == "154"
+
+
 def test_nested_and_nth_roots_use_the_restricted_symbolic_parser():
     response = dispatch({
         "id": "roots",

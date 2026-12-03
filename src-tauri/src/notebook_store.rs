@@ -801,6 +801,15 @@ mod tests {
         let (directory, mut store) = store();
         let mut document = store.create_notebook("Research".to_string()).unwrap();
         document.cells = document_with_cells().cells;
+        let order = document.cells.len() as u32;
+        document.cells.push(NotebookCell {
+            id: Uuid::new_v4().to_string(),
+            order,
+            cell_type: CellType::Mathematics,
+            content: "norm([3;4])".into(),
+            result: None,
+            visualization: Default::default(),
+        });
         let receipt = store.save_notebook(document.clone(), 1).unwrap();
         assert!(!receipt.stale);
         drop(store);
@@ -817,7 +826,7 @@ mod tests {
     fn assignment_and_function_sources_survive_notebook_save_and_reopen() {
         let (directory, mut store) = store();
         let mut document = store.create_notebook("Definitions".to_string()).unwrap();
-        document.cells = vec!["a=5", "f(x)=sin(x)", "f(pi/2)"].into_iter().enumerate().map(|(order, content)| NotebookCell {
+        document.cells = vec!["a=5", "f(x)=sin(x)", "f(pi/2)", "product(k,k,1,5)", "dot([1;2],[3;4])", "norm([3;4])"].into_iter().enumerate().map(|(order, content)| NotebookCell {
             id: Uuid::new_v4().to_string(),
             order: order as u32,
             cell_type: CellType::Mathematics,
@@ -829,7 +838,7 @@ mod tests {
         drop(store);
         let mut reopened = NotebookStore::open(directory.path().to_path_buf()).unwrap();
         let loaded = reopened.open_notebook(&document.id).unwrap();
-        assert_eq!(loaded.cells.iter().map(|cell| cell.content.as_str()).collect::<Vec<_>>(), vec!["a=5", "f(x)=sin(x)", "f(pi/2)"]);
+        assert_eq!(loaded.cells.iter().map(|cell| cell.content.as_str()).collect::<Vec<_>>(), vec!["a=5", "f(x)=sin(x)", "f(pi/2)", "product(k,k,1,5)", "dot([1;2],[3;4])", "norm([3;4])"]);
     }
 
     #[test]
@@ -955,6 +964,15 @@ mod tests {
         let (directory, mut store) = store();
         let mut document = store.create_notebook("Portable".to_string()).unwrap();
         document.cells = document_with_cells().cells;
+        let order = document.cells.len() as u32;
+        document.cells.push(NotebookCell {
+            id: Uuid::new_v4().to_string(),
+            order,
+            cell_type: CellType::Mathematics,
+            content: "norm([3;4])".into(),
+            result: None,
+            visualization: Default::default(),
+        });
         document.settings.auto_calculate = false;
         document.settings.calculation_debounce_ms = 900;
         store.save_notebook(document.clone(), 1).unwrap();
@@ -963,6 +981,8 @@ mod tests {
         let imported = store.import_notebook(&exported).unwrap();
         assert_ne!(imported.id, document.id);
         assert!(store.path_for_id(&document.id).unwrap().is_file());
+        let imported_document = store.open_notebook(&imported.id).unwrap();
+        assert_eq!(imported_document.cells.last().unwrap().content, "norm([3;4])");
         let exported_document = read_document(&exported).unwrap();
         assert_eq!(exported_document.id, document.id);
         assert_eq!(exported_document.cells, document.cells);

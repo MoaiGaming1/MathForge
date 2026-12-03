@@ -2,6 +2,7 @@
 
 import json
 import sys
+import traceback
 from typing import Any
 
 from . import __version__
@@ -36,6 +37,7 @@ def dispatch(request: dict[str, Any]) -> dict[str, Any]:
     except ExpressionError as error:
         return {"id": str(request_id), "ok": False, "error": {"code": "invalid_expression", "message": str(error)}}
     except Exception:
+        traceback.print_exc(file=sys.stderr)
         return {"id": str(request_id), "ok": False, "error": {"code": "calculation_error", "message": "The symbolic operation could not be completed."}}
 
 

@@ -40,6 +40,11 @@ def test_vector_operations_are_matrix_operations_with_dimension_validation():
     assert simplify("dot([1,2,3],[4,5,6])")["exact"] == "32"
     assert simplify("cross([1,0,0],[0,1,0])")["exact"] == "[0, 0, 1]"
     assert simplify("norm([3;4])")["exact"] == "5"
+    assert simplify("norm([1;2;2])")["exact"] == "3"
+    assert simplify("norm([0;0;0])")["exact"] == "0"
+    assert simplify("norm([1/3;1/2])")["exact"] == "sqrt(13)/6"
+    assert simplify("norm([a;b])")["exact"] == "sqrt(a**2 + b**2)"
+    assert simplify("norm([i;1])")["exact"] == "sqrt(2)"
     assert simplify("normalize([3,4])")["exact"] == "[3/5, 4/5]"
     with pytest.raises(ExpressionError, match="square matrix"):
         simplify("det([1,2,3;4,5,6])")
@@ -49,6 +54,10 @@ def test_vector_operations_are_matrix_operations_with_dimension_validation():
         simplify("dot([1,2],[1,2,3])")
     with pytest.raises(ExpressionError, match="three-dimensional"):
         simplify("cross([1,2],[3,4])")
+    with pytest.raises(ExpressionError, match="row or column vector"):
+        simplify("norm([1,2;3,4])")
+    with pytest.raises(ExpressionError, match="nonempty row or column vector"):
+        simplify("norm([])")
     with pytest.raises(ExpressionError, match="zero vector"):
         simplify("normalize([0,0,0])")
     with pytest.raises(ExpressionError, match="same positive number"):
